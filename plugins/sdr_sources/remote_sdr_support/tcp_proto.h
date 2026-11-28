@@ -2,6 +2,8 @@
 
 #include "logger.h"
 
+#include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -20,6 +22,49 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+
+// Size of the receive buffers. A packet is a 4-byte big-endian length followed
+// by that many bytes, so the payload can be at most this minus 4.
+#define REMOTE_SDR_RX_BUFFER_SIZE 3000000
+
+// Receive exactly len bytes from a socket, looping over short reads.
+// A receive timeout (SO_RCVTIMEO) or an interrupted call is not an error:
+// - before the first byte, it returns 0 if allow_idle is set (nothing arrived);
+// - in the middle of a packet, it waits again as long as keep_running is true.
+// Returns len on success, -1 if the peer closed the connection, on a socket
+// error, or if keep_running became false in the middle of a packet.
+inline int remote_sdr_recv_exact(int sockfd, uint8_t *buf, int len, bool allow_idle, const bool &keep_running)
+{
+    int got = 0;
+    while (got < len)
+    {
+        int r = recv(sockfd, (char *)buf + got, len - got, 0);
+        if (r > 0)
+        {
+            got += r;
+            continue;
+        }
+        if (r < 0)
+        {
+#if defined(_WIN32)
+            int e = WSAGetLastError();
+            bool again = e == WSAETIMEDOUT || e == WSAEWOULDBLOCK || e == WSAEINTR;
+#else
+            bool again = errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+            if (again)
+            {
+                if (got == 0 && allow_idle)
+                    return 0;
+                if (!keep_running)
+                    return -1;
+                continue;
+            }
+        }
+        return -1; // r == 0: connection closed by the peer, or a socket error
+    }
+    return len;
+}
 
 class TCPServer
 {
@@ -150,10 +195,8 @@ public:
 public:
     void rx_thread_func()
     {
-        uint8_t *buffer = new uint8_t[3000000];
+        uint8_t *buffer = new uint8_t[REMOTE_SDR_RX_BUFFER_SIZE];
         struct timeval timeout;
-        timeout.tv_sec = 60;
-        timeout.tv_usec = 0;
 
         while (thread_should_run)
         {
@@ -162,6 +205,8 @@ public:
                 fd_set socket_set;
                 FD_ZERO(&socket_set);
                 FD_SET(clientsockfd, &socket_set);
+                timeout.tv_sec = 60; // select() may modify it
+                timeout.tv_usec = 0;
                 if (select(clientsockfd + 1, &socket_set, nullptr, nullptr, &timeout) == 0)
                 {
                     // Prevent timeout from hanging loop
@@ -169,37 +214,34 @@ public:
                     continue;
                 }
 
-                int lpkt_size = sread(buffer, 4);
-                if (lpkt_size <= 0)
+                // Length header: 4 bytes, possibly split over several TCP segments
+                int r = remote_sdr_recv_exact(clientsockfd, buffer, 4, true, thread_should_run);
+                if (r == 0)
+                    continue;
+                if (r < 0)
                 {
                     closeconn();
                     continue;
                 }
-                if (lpkt_size < 4)
+
+                uint32_t payload_size = uint32_t(buffer[0]) << 24 | uint32_t(buffer[1]) << 16 | uint32_t(buffer[2]) << 8 | uint32_t(buffer[3]);
+                if (payload_size > REMOTE_SDR_RX_BUFFER_SIZE - 4)
                 {
-                    logger->error("Client sent a packet that was too small. Closing connection!");
+                    logger->error("Reported packet size too large (%u). Closing connection!", payload_size);
                     closeconn();
                     continue;
                 }
 
-                int current_pkt_size = lpkt_size;
-                int expected_pkt_size = uint32_t(buffer[0] << 24 | buffer[1] << 16 | buffer[2] << 8 | buffer[3]) + 4;
-                if (expected_pkt_size > 3000000)
+                // Payload: an incomplete packet is never passed on, since the
+                // next read would then start in the middle of the data
+                if (payload_size > 0 && remote_sdr_recv_exact(clientsockfd, buffer + 4, payload_size, false, thread_should_run) < 0)
                 {
-                    logger->error("Reported packet size too large. Closing connection!");
+                    logger->error("Client connection lost in the middle of a packet. Closing connection!");
                     closeconn();
                     continue;
                 }
 
-                while (current_pkt_size < expected_pkt_size)
-                {
-                    int ret = sread(buffer + current_pkt_size, expected_pkt_size - current_pkt_size);
-                    if (ret <= 0)
-                        break;
-                    current_pkt_size += ret;
-                }
-
-                callback_func(buffer + 4, expected_pkt_size - 4);
+                callback_func(buffer + 4, payload_size);
             }
             else
             {
@@ -207,13 +249,6 @@ public:
             }
         }
         delete[] buffer;
-    }
-
-private:
-    int sread(uint8_t *buff, int len)
-    {
-        // int ret = read(clientsockfd, buff, len);
-        return recv(clientsockfd, (char *)buff, len, 0);
     }
 
 public:
@@ -269,6 +304,9 @@ private:
 public:
     std::function<void(uint8_t *, int)> callback_func;
     bool readOne = false;
+    // Set when the reception thread has stopped (connection lost, invalid
+    // packet or readOne), so that the user can reconnect
+    std::atomic<bool> rx_stopped{false};
 
 public:
     TCPClient(char *address, int port) : d_port(port)
@@ -334,32 +372,42 @@ public:
 public:
     void rx_thread_func()
     {
-        uint8_t *buffer = new uint8_t[3000000];
-        int current_pkt_size_exp = -1;
+        uint8_t *buffer = new uint8_t[REMOTE_SDR_RX_BUFFER_SIZE];
         while (thread_should_run)
         {
             if (clientsockfd != -1)
             {
-                int lpkt_size = sread(buffer, 4);
-                if (lpkt_size <= 0)
+                // Length header: 4 bytes, possibly split over several TCP
+                // segments. Nothing within the receive timeout: just wait again.
+                int r = remote_sdr_recv_exact(clientsockfd, buffer, 4, true, thread_should_run);
+                if (r == 0)
                     continue;
-
-                if (current_pkt_size_exp == -1)
+                if (r < 0)
                 {
-                    current_pkt_size_exp = uint32_t(buffer[0] << 24 | buffer[1] << 16 | buffer[2] << 8 | buffer[3]) + 4;
+                    if (thread_should_run && !readOne)
+                        logger->error("Remote SDR: connection to the server lost");
+                    break;
                 }
 
-                int current_pkt_size = lpkt_size;
-                int expected_pkt_size = uint32_t(buffer[0] << 24 | buffer[1] << 16 | buffer[2] << 8 | buffer[3]) + 4;
-                while (current_pkt_size < expected_pkt_size)
+                uint32_t payload_size = uint32_t(buffer[0]) << 24 | uint32_t(buffer[1]) << 16 | uint32_t(buffer[2]) << 8 | uint32_t(buffer[3]);
+                if (payload_size > REMOTE_SDR_RX_BUFFER_SIZE - 4)
                 {
-                    int ret = sread(buffer + current_pkt_size, expected_pkt_size - current_pkt_size);
-                    if (ret <= 0)
-                        break;
-                    current_pkt_size += ret;
+                    // The stream is out of step: reading on would overflow the
+                    // buffer or hand garbage to the callback
+                    logger->error("Remote SDR: invalid packet size %u from the server, stopping reception", payload_size);
+                    break;
                 }
 
-                callback_func(buffer + 4, expected_pkt_size - 4);
+                // Payload: an incomplete packet is never passed on, since the
+                // next read would then start in the middle of the data
+                if (payload_size > 0 && remote_sdr_recv_exact(clientsockfd, buffer + 4, payload_size, false, thread_should_run) < 0)
+                {
+                    if (thread_should_run)
+                        logger->error("Remote SDR: connection lost in the middle of a packet, stopping reception");
+                    break;
+                }
+
+                callback_func(buffer + 4, payload_size);
 
                 if (readOne)
                     break;
@@ -369,14 +417,8 @@ public:
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         }
+        rx_stopped = true;
         delete[] buffer;
-    }
-
-private:
-    int sread(uint8_t *buff, int len)
-    {
-        // return read(clientsockfd, buff, len);
-        return recv(clientsockfd, (char *)buff, len, 0);
     }
 
 public:
