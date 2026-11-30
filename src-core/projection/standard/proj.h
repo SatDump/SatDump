@@ -8,6 +8,7 @@
 #define RAD2DEG (360.0 / (2.0 * M_PI))
 
 #include <cstdio>
+#include <cstdlib>
 
 namespace proj
 {
