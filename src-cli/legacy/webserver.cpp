@@ -33,86 +33,75 @@ namespace webserver
     { return {}; };
 
     // HTTP Handler for stats
-    void http_handle(nng_aio *aio)
+    void http_handle(nng_http *conn, void *data, nng_aio *aio)
     {
         request_mutex.lock();
 
         std::string jsonstr = handle_callback();
 
-        nng_http_res *res;
-        nng_http_res_alloc(&res);
-        nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-        nng_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-        nng_aio_set_output(aio, 0, res);
-        nng_aio_finish(aio, 0);
+        nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+        nng_http_set_header(conn, "Content-Type", "application/json; charset=utf-8");
+        nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+        nng_aio_finish(aio, NNG_OK);
         request_mutex.unlock();
     }
 
     // HTTP Handler for HTML
-    void http_handle_html(nng_aio *aio)
+    void http_handle_html(nng_http *conn, void *data, nng_aio *aio)
     {
         request_mutex.lock();
 
-        std::string uri = nng_http_req_get_uri((nng_http_req *)nng_aio_get_input(aio, 0));
+        const char *uri = nng_http_get_uri(conn);
+        std::string jsonstr = handle_callback_html(uri ? uri : std::string());
 
-        std::string jsonstr = handle_callback_html(uri);
-
-        nng_http_res *res;
-        nng_http_res_alloc(&res);
-        nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-        nng_http_res_set_header(res, "Content-Type", "text/html; charset=utf-8");
-        nng_aio_set_output(aio, 0, res);
-        nng_aio_finish(aio, 0);
+        nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+        nng_http_set_header(conn, "Content-Type", "text/html; charset=utf-8");
+        nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+        nng_aio_finish(aio, NNG_OK);
         request_mutex.unlock();
     }
 
     bool add_polarplot_handler = false;
 
     // HTTP Handler for HTML
-    void http_handle_polarplot(nng_aio *aio)
+    void http_handle_polarplot(nng_http *conn, void *data, nng_aio *aio)
     {
         request_mutex.lock();
 
         std::vector<uint8_t> img = handle_callback_polarplot();
 
-        nng_http_res *res;
-        nng_http_res_alloc(&res);
-        nng_http_res_copy_data(res, img.data(), img.size());
-        nng_http_res_set_header(res, "Content-Type", "image/jpeg");
-        nng_aio_set_output(aio, 0, res);
-        nng_aio_finish(aio, 0);
+        nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+        nng_http_set_header(conn, "Content-Type", "image/jpeg");
+        nng_http_copy_body(conn, img.data(), img.size());
+        nng_aio_finish(aio, NNG_OK);
         request_mutex.unlock();
     }
 
     // HTTP Handler for HTML
-    void http_handle_fft(nng_aio *aio)
+    void http_handle_fft(nng_http *conn, void *data, nng_aio *aio)
     {
         request_mutex.lock();
 
         std::vector<uint8_t> img = handle_callback_fft();
 
-        nng_http_res *res;
-        nng_http_res_alloc(&res);
-        nng_http_res_copy_data(res, img.data(), img.size());
-        nng_http_res_set_header(res, "Content-Type", "image/jpeg");
-        nng_aio_set_output(aio, 0, res);
-        nng_aio_finish(aio, 0);
+        nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+        nng_http_set_header(conn, "Content-Type", "image/jpeg");
+        nng_http_copy_body(conn, img.data(), img.size());
+        nng_aio_finish(aio, NNG_OK);
         request_mutex.unlock();
     }
 
     // HTTP Handler for Schedule
-    void http_handle_schedule(nng_aio *aio)
+    void http_handle_schedule(nng_http *conn, void *data, nng_aio *aio)
     {
         request_mutex.lock();
 
         std::vector<uint8_t> img = handle_callback_schedule();
 
-        nng_http_res *res;
-        nng_http_res_alloc(&res);
-        nng_http_res_copy_data(res, img.data(), img.size());
-        nng_http_res_set_header(res, "Content-Type", "image/jpeg");
-        nng_aio_set_output(aio, 0, res);
-        nng_aio_finish(aio, 0);
+        nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+        nng_http_set_header(conn, "Content-Type", "image/jpeg");
+        nng_http_copy_body(conn, img.data(), img.size());
+        nng_aio_finish(aio, NNG_OK);
         request_mutex.unlock();
     }
 

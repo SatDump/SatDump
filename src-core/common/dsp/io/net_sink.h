@@ -4,7 +4,6 @@
 #include "common/net/udp.h"
 
 #include <nng/nng.h>
-#include <nng/protocol/pubsub0/pub.h>
 
 namespace dsp
 {

@@ -9,7 +9,6 @@
 #include <thread>
 
 #include <nng/nng.h>
-#include <nng/protocol/pubsub0/sub.h>
 
 class NetSource : public dsp::DSPSampleSource
 {

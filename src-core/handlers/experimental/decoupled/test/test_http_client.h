@@ -14,10 +14,7 @@
 #include <string>
 
 #include <nng/nng.h>
-#include <nng/protocol/bus0/bus.h>
-#include <nng/protocol/pair0/pair.h>
-#include <nng/supplemental/http/http.h>
-#include <nng/supplemental/util/platform.h>
+#include <nng/http.h>
 #include <thread>
 
 namespace satdump
@@ -41,6 +38,7 @@ namespace satdump
         public:
             TestHttpClientBackend()
             {
+                nng_init(NULL);
                 {
                     int rv = 0;
                     if (rv = nng_bus0_open(&socket); rv != 0)
@@ -68,13 +66,12 @@ namespace satdump
             {
                 while (thread_should_run)
                 {
-                    void *ptr;
-                    size_t sz = 0;
-                    nng_recv(socket, &ptr, &sz, NNG_FLAG_ALLOC | NNG_FLAG_NONBLOCK);
+                    nng_msg *msg = NULL;
+                    int rv = nng_recvmsg(socket, &msg, NNG_FLAG_NONBLOCK);
 
-                    if (ptr != NULL && sz > 0)
+                    if (rv == 0 && msg != NULL && nng_msg_len(msg) > 0)
                     {
-                        uint8_t *dat = (uint8_t *)ptr;
+                        uint8_t *dat = (uint8_t *)nng_msg_body(msg);
                         std::string id((char *)dat + 1, dat[0]);
                         uint8_t *payload = dat + 1 + (int)dat[0];
                         size_t psize = payload[0] << 24 | payload[1] << 16 | payload[2] << 8 | payload[3];
@@ -83,7 +80,7 @@ namespace satdump
 
                         push_stream_data(id, payload, psize);
 
-                        nng_free(ptr, sz);
+                        nng_msg_free(msg);
                     }
                 }
             }
