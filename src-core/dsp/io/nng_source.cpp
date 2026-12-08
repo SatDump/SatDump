@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <exception>
 #include <nng/nng.h>
-#include <nng/protocol/pubsub0/sub.h>
 
 namespace satdump
 {
@@ -28,7 +27,8 @@ namespace satdump
         {
             logger->info("Opening TCP socket on " + std::string("tcp://" + address + ":" + std::to_string(port)));
 
-            nng_sub0_open_raw(&n_sock);
+            nng_sub0_open(&n_sock);
+            nng_sub0_socket_subscribe(n_sock, "", 0);
             nng_dialer_create(&n_dialer, n_sock, std::string("tcp://" + address + ":" + std::to_string(port)).c_str());
             nng_dialer_start(n_dialer, (int)0);
 
@@ -41,7 +41,7 @@ namespace satdump
             Block::stop(stop_now, force);
 
             nng_dialer_close(n_dialer);
-            nng_close(n_sock);
+            nng_socket_close(n_sock);
         }
 
         template <typename T>
@@ -55,23 +55,21 @@ namespace satdump
 
             try
             {
-                void *data = NULL;
-                size_t lpkt_size;
-                nng_recv(n_sock, &data, &lpkt_size, NNG_FLAG_ALLOC | NNG_FLAG_NONBLOCK);
+                nng_msg *msg = NULL;
+                int rv = nng_recvmsg(n_sock, &msg, NNG_FLAG_NONBLOCK);
 
-                auto oblk = outputs[0].fifo->newBufferSamples(lpkt_size / sizeof(T), sizeof(T));
-
-                if (data)
+                if (rv == 0 && msg != NULL)
                 {
+                    size_t lpkt_size = nng_msg_len(msg);
+                    void *data = nng_msg_body(msg);
+
+                    auto oblk = outputs[0].fifo->newBufferSamples(lpkt_size / sizeof(T), sizeof(T));
                     oblk.size = lpkt_size / sizeof(T);
                     memcpy(oblk.template getSamples<T>(), data, oblk.size * sizeof(T));
-                    nng_free(data, lpkt_size);
-                }
-
-                if (data)
                     outputs[0].fifo->wait_enqueue(oblk);
-                else
-                    outputs[0].fifo->free(oblk);
+
+                    nng_msg_free(msg);
+                }
 
                 return false;
             }

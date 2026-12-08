@@ -41,10 +41,7 @@ int main(int argc, char *argv[])
 
 #else
 #include <nng/nng.h>
-#include <nng/protocol/bus0/bus.h>
-#include <nng/protocol/pair0/pair.h>
-#include <nng/supplemental/http/http.h>
-#include <nng/supplemental/util/platform.h>
+#include <nng/http.h>
 
 #include "common/dsp/fft/fft_pan.h"
 #include "common/dsp_source_sink/dsp_sample_source.h"
@@ -53,36 +50,30 @@ int main(int argc, char *argv[])
 #include <unistd.h>
 
 // HTTP Handler for stats
-void http_handle(nng_aio *aio)
+void http_handle(nng_http *conn, void *data, nng_aio *aio)
 {
     std::string jsonstr = "{\"api\": true}";
 
-    nng_http_res *res;
-    nng_http_res_alloc(&res);
-    nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-    nng_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-    nng_aio_set_output(aio, 0, res);
-    nng_aio_finish(aio, 0);
+    nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+    nng_http_set_header(conn, "Content-Type", "application/json; charset=utf-8");
+    nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+    nng_aio_finish(aio, NNG_OK);
 }
 
 // HTTP Handler for commands
-void http_handleP(nng_aio *aio)
+void http_handleP(nng_http *conn, void *data, nng_aio *aio)
 {
     std::string jsonstr = "{\"api\": true}";
 
-    nng_http_req *msg = (nng_http_req *)nng_aio_get_input(aio, 0);
-
-    void *ptr;
-    size_t ptrl;
-    nng_http_req_get_data(msg, &ptr, &ptrl);
+    void *ptr = NULL;
+    size_t ptrl = 0;
+    nng_http_get_body(conn, &ptr, &ptrl);
     logger->info("Got : %s", (char *)ptr);
 
-    nng_http_res *res;
-    nng_http_res_alloc(&res);
-    nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-    nng_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-    nng_aio_set_output(aio, 0, res);
-    nng_aio_finish(aio, 0);
+    nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+    nng_http_set_header(conn, "Content-Type", "application/json; charset=utf-8");
+    nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+    nng_aio_finish(aio, NNG_OK);
 }
 
 int main(int argc, char *argv[])
@@ -90,6 +81,7 @@ int main(int argc, char *argv[])
     initLogger();
 
     logger->set_level(slog::LOG_OFF);
+    nng_init(NULL);
     satdump::initSatdump();
     completeLoggerInit();
     logger->set_level(slog::LOG_TRACE);
@@ -141,6 +133,7 @@ int main(int argc, char *argv[])
     {
         nng_http_handler_alloc(&handler_api, "/apip", http_handleP);
         nng_http_handler_set_method(handler_api, "POST");
+        nng_http_handler_collect_body(handler_api, true, (size_t)-1);
         nng_http_server_add_handler(http_server, handler_api);
     }
 
@@ -194,17 +187,17 @@ int main(int argc, char *argv[])
 
     while (1)
     {
-        /*char *buf = nullptr;
+        /*nng_msg *msg = NULL;
         size_t size;
 
         int rv = 0;
         printf("WAIT\n");
-        if (rv = nng_recv(socket, &buf, &size, NNG_FLAG_ALLOC); rv != 0)
+        if (rv = nng_recvmsg(socket, &msg, 0); rv != 0)
         {
             printf("recv error: %s\n", nng_strerror(rv));
         }
 
-        printf("server get with client: %s\n", buf);
+        printf("server get with client: %.*s\n", (int)nng_msg_len(msg), (const char *)nng_msg_body(msg));
 
         std::string testStr = "Server Reply!\n\r";
         //  int rv = 0;
@@ -213,6 +206,7 @@ int main(int argc, char *argv[])
             printf("send error: %s\n", nng_strerror(rv));
         }
 
+        nng_msg_free(msg);
         printf("SEND\n");
 */
         sleep(1);

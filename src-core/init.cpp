@@ -28,6 +28,8 @@
 
 #include "common/dsp/buffer.h"
 
+#include <nng/nng.h>
+
 #include "products/product.h"
 
 #if defined(_WIN32)
@@ -98,6 +100,9 @@ namespace satdump
     void initSatDump(bool is_gui)
     {
         initCrashDump();
+
+        // NNG v2 requires explicit initialization before any API use
+        nng_init(NULL);
 
 #if ENABLE_I18N
         initLanguage();

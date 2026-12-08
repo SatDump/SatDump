@@ -32,7 +32,7 @@ namespace dsp
         else if (mode == MODE_NNG_PUB)
         {
             nng_listener_close(n_listener);
-            nng_close(n_sock);
+            nng_socket_close(n_sock);
         }
     }
 

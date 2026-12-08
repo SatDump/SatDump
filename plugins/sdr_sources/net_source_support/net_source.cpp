@@ -80,7 +80,8 @@ void NetSource::start()
     else if (mode == MODE_NNGSUB)
     {
         logger->info("Opening TCP socket on " + std::string("tcp://" + address + ":" + std::to_string(port)));
-        nng_sub0_open_raw(&n_sock);
+        nng_sub0_open(&n_sock);
+        nng_sub0_socket_subscribe(n_sock, "", 0);
         nng_dialer_create(&n_dialer, n_sock, std::string("tcp://" + address + ":" + std::to_string(port)).c_str());
         nng_dialer_start(n_dialer, (int)0);
     }
@@ -106,7 +107,7 @@ void NetSource::stop()
     else if (mode == MODE_NNGSUB)
     {
         nng_dialer_close(n_dialer);
-        nng_close(n_sock);
+        nng_socket_close(n_sock);
     }
 
     output_stream->flush();

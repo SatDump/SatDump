@@ -1,8 +1,7 @@
 #pragma once
 
 #include <nng/nng.h>
-#include <nng/supplemental/http/http.h>
-#include <nng/supplemental/util/platform.h>
+#include <nng/http.h>
 #include <functional>
 #include <string>
 

@@ -13,10 +13,7 @@
 #include <string>
 
 #include <nng/nng.h>
-#include <nng/protocol/bus0/bus.h>
-#include <nng/protocol/pair0/pair.h>
-#include <nng/supplemental/http/http.h>
-#include <nng/supplemental/util/platform.h>
+#include <nng/http.h>
 
 namespace satdump
 {
@@ -35,35 +32,30 @@ namespace satdump
 
         private:
             // HTTP Handler for stats
-            static void http_handle(nng_aio *aio)
+            static void http_handle(nng_http *conn, void *data, nng_aio *aio)
             {
                 nlohmann::json output;
 
-                nng_http_handler *handler = (nng_http_handler *)nng_aio_get_input(aio, 1);
-                TestHttpBackend *tthis = (TestHttpBackend *)nng_http_handler_get_data(handler);
+                TestHttpBackend *tthis = (TestHttpBackend *)data;
 
                 output = tthis->bkd2->get_cfg_list();
 
                 std::string jsonstr = output.dump();
 
-                nng_http_res *res;
-                nng_http_res_alloc(&res);
-                nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-                nng_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-                nng_aio_set_output(aio, 0, res);
-                nng_aio_finish(aio, 0);
+                nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+                nng_http_set_header(conn, "Content-Type", "application/json; charset=utf-8");
+                nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+                nng_aio_finish(aio, NNG_OK);
             }
 
             // HTTP Handler for commands
-            static void http_handleG(nng_aio *aio)
+            static void http_handleG(nng_http *conn, void *data, nng_aio *aio)
             {
-                nng_http_req *msg = (nng_http_req *)nng_aio_get_input(aio, 0);
-                nng_http_handler *handler = (nng_http_handler *)nng_aio_get_input(aio, 1);
-                TestHttpBackend *tthis = (TestHttpBackend *)nng_http_handler_get_data(handler);
+                TestHttpBackend *tthis = (TestHttpBackend *)data;
 
-                void *ptr;
-                size_t ptrl;
-                nng_http_req_get_data(msg, &ptr, &ptrl);
+                void *ptr = NULL;
+                size_t ptrl = 0;
+                nng_http_get_body(conn, &ptr, &ptrl);
                 //  logger->info("Got : %s", (char *)ptr);
 
                 nlohmann::ordered_json output;
@@ -72,24 +64,20 @@ namespace satdump
 
                 std::string jsonstr = output.dump();
 
-                nng_http_res *res;
-                nng_http_res_alloc(&res);
-                nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-                nng_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-                nng_aio_set_output(aio, 0, res);
-                nng_aio_finish(aio, 0);
+                nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+                nng_http_set_header(conn, "Content-Type", "application/json; charset=utf-8");
+                nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+                nng_aio_finish(aio, NNG_OK);
             }
 
             // HTTP Handler for commands
-            static void http_handleP(nng_aio *aio)
+            static void http_handleP(nng_http *conn, void *data, nng_aio *aio)
             {
-                nng_http_req *msg = (nng_http_req *)nng_aio_get_input(aio, 0);
-                nng_http_handler *handler = (nng_http_handler *)nng_aio_get_input(aio, 1);
-                TestHttpBackend *tthis = (TestHttpBackend *)nng_http_handler_get_data(handler);
+                TestHttpBackend *tthis = (TestHttpBackend *)data;
 
-                void *ptr;
-                size_t ptrl;
-                nng_http_req_get_data(msg, &ptr, &ptrl);
+                void *ptr = NULL;
+                size_t ptrl = 0;
+                nng_http_get_body(conn, &ptr, &ptrl);
                 // logger->info("Got : %s", (char *)ptr);
 
                 nlohmann::json input;
@@ -109,17 +97,17 @@ namespace satdump
 
                 std::string jsonstr = output.dump();
 
-                nng_http_res *res;
-                nng_http_res_alloc(&res);
-                nng_http_res_copy_data(res, jsonstr.c_str(), jsonstr.size());
-                nng_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-                nng_aio_set_output(aio, 0, res);
-                nng_aio_finish(aio, 0);
+                nng_http_set_status(conn, NNG_HTTP_STATUS_OK, NULL);
+                nng_http_set_header(conn, "Content-Type", "application/json; charset=utf-8");
+                nng_http_copy_body(conn, jsonstr.data(), jsonstr.size());
+                nng_aio_finish(aio, NNG_OK);
             }
 
         public:
             TestHttpBackend(std::shared_ptr<RemoteHandlerBackend> bkd2) : bkd2(bkd2)
             {
+                nng_init(NULL);
+
                 bkd2->set_stream_rx_handler(
                     [this](std::string v, uint8_t *dat, size_t sz)
                     {
@@ -158,6 +146,7 @@ namespace satdump
                     nng_http_handler_alloc(&handler_apiP, "/get", http_handleG);
                     nng_http_handler_set_data(handler_apiP, this, 0);
                     nng_http_handler_set_method(handler_apiP, "POST");
+                    nng_http_handler_collect_body(handler_apiP, true, (size_t)-1);
                     nng_http_server_add_handler(http_server, handler_apiP);
                 }
 
@@ -165,6 +154,7 @@ namespace satdump
                     nng_http_handler_alloc(&handler_apiP, "/set", http_handleP);
                     nng_http_handler_set_data(handler_apiP, this, 0);
                     nng_http_handler_set_method(handler_apiP, "POST");
+                    nng_http_handler_collect_body(handler_apiP, true, (size_t)-1);
                     nng_http_server_add_handler(http_server, handler_apiP);
                 }
 

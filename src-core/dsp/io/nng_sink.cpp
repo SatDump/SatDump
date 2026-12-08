@@ -3,7 +3,6 @@
 #include "dsp/block_helpers.h"
 #include "logger.h"
 #include <complex.h>
-#include <nng/protocol/pubsub0/pub.h>
 #include <volk/volk_malloc.h>
 
 namespace satdump

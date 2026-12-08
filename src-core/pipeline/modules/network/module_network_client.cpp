@@ -6,7 +6,6 @@
 #include "logger.h"
 #include "pipeline/module.h"
 #include <nng/nng.h>
-#include <nng/protocol/pubsub0/sub.h>
 
 namespace satdump
 {
@@ -55,7 +54,8 @@ namespace satdump
 
                     logger->info("Opening TCP socket on " + std::string("tcp://" + address + ":" + std::to_string(port)));
 
-                    nng_sub0_open_raw(&sock);
+                    nng_sub0_open(&sock);
+                    nng_sub0_socket_subscribe(sock, "", 0);
                     nng_dialer_create(&dialer, sock, std::string("tcp://" + address + ":" + std::to_string(port)).c_str());
                     nng_dialer_start(dialer, (int)0);
 

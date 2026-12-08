@@ -2,7 +2,6 @@
 #include "imgui/imgui.h"
 #include "logger.h"
 #include <nng/nng.h>
-#include <nng/protocol/pubsub0/pub.h>
 
 #define FRAME_SIZE 1024
 
