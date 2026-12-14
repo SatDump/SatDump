@@ -5,6 +5,7 @@
 #include "utils/format.h"
 #include "utils/http.h"
 #include "utils/string.h"
+#include <cmath>
 #include <exception>
 #include <thread>
 #include "common/utils.h"
@@ -33,29 +34,35 @@ namespace satdump
 
     std::string strLE(double val, int sz)
     {
-        if (val == 0)
+        if (val == 0.0)
         {
             std::string res(sz - 2, '0');
             return res + "-0";
         }
-        else if (val < 1)
+
+        if (!std::isfinite(val) || val >= 1.0)
+        {
+            logger->warn("strLE value out of range (%f), clamping to 0", val);
+            std::string res(sz - 2, '0');
+            return res + "-0";
+        }
+
+        if (val < 1.0)
         {
             int mult = 0;
-            while (fmod(val * pow(10, mult), 1) != 0)
+            int max_mult = 20;
+            while (mult < max_mult && std::fmod(val * std::pow(10.0, mult), 1.0) != 0.0)
                 mult++;
 
-            // logger->critical("%d %d", mult, mult - (sz - 3));
-
             int coef = mult - (sz - 3);
+            int coefflen = static_cast<int>(std::to_string(coef).size());
 
-            int coefflen = std::to_string(coef).size();
+            std::string res = std::to_string(static_cast<int>(val * std::pow(10.0, mult)));
 
-            std::string res = std::to_string((int)(val * pow(10, mult)));
-
-            if (res.size() > sz - 1 - coefflen)
+            if (static_cast<int>(res.size()) > sz - 1 - coefflen)
                 res.resize(sz - 1 - coefflen);
-            if (res.size() < sz - 1 - coefflen)
-                while (res.size() < sz - 1 - coefflen)
+            if (static_cast<int>(res.size()) < sz - 1 - coefflen)
+                while (static_cast<int>(res.size()) < sz - 1 - coefflen)
                     res = " " + res;
 
             res += "-";
@@ -63,8 +70,9 @@ namespace satdump
 
             return res;
         }
-        else
-            throw satdump_exception("Error, value must be below 1!");
+
+        std::string fallback(sz - 2, '0');
+        return fallback + "-0";
     }
 
     TLE keplerToTle(KeplerData kep)
