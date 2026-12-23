@@ -16,6 +16,9 @@ endif()
 
 configure_file(${PROJECT_SOURCE_DIR}/src-core/satdump_varst.cxx ${PROJECT_BINARY_DIR}/satdump_varst.cpp @ONLY)
 
+option(USE_RUST_LIBCORRECT "Link satdump_core against Rust libcorrect (offlineartisan/libcorrect) instead of vendored C sources" OFF)
+set(LIBCORRECT_RUST_LIB "" CACHE FILEPATH "Path to Rust libcorrect library (libcorrect.a or libcorrect.so)")
+
 file(GLOB_RECURSE SatDump_core_CPPS *.cpp
     ${PROJECT_BINARY_DIR}/satdump_varst.cpp
     libs/aec/*.c
@@ -27,7 +30,6 @@ file(GLOB_RECURSE SatDump_core_CPPS *.cpp
     libs/jpeg12/*.c
     libs/dlfcn/dlfcn.c
     common/map/maidenhead.c
-    libs/correct/*.c
     libs/openjp2/*.c
     libs/deepspace-turbo/*.c
     libs/bzlib/*.c
@@ -37,6 +39,21 @@ file(GLOB_RECURSE SatDump_core_CPPS *.cpp
     libs/bpe/*.c
     libs/mqttc/*.c
 )
+
+if(USE_RUST_LIBCORRECT)
+    if(NOT LIBCORRECT_RUST_LIB)
+        find_library(LIBCORRECT_RUST_LIB NAMES libcorrect.a correct
+            HINTS "${PROJECT_SOURCE_DIR}/../libcorrect-rust/lib"
+                  "${PROJECT_SOURCE_DIR}/../libcorrect/rust/target/release")
+    endif()
+    if(NOT LIBCORRECT_RUST_LIB OR NOT EXISTS "${LIBCORRECT_RUST_LIB}")
+        message(FATAL_ERROR "USE_RUST_LIBCORRECT=ON requires LIBCORRECT_RUST_LIB to point to libcorrect.a or libcorrect.so")
+    endif()
+    message(STATUS "libcorrect: using Rust implementation (${LIBCORRECT_RUST_LIB})")
+else()
+    file(GLOB_RECURSE SatDump_core_LIBCORRECT_CS libs/correct/*.c)
+    list(APPEND SatDump_core_CPPS ${SatDump_core_LIBCORRECT_CS})
+endif()
 
 list(REMOVE_ITEM SatDump_core_CPPS ${PROJECT_SOURCE_DIR}/src-core/satdump_varst.cpp)
 list(REMOVE_ITEM SatDump_core_CPPS ${PROJECT_BINARY_DIR}/src-core/satdump_varst.cpp)
@@ -126,6 +143,9 @@ find_package(PkgConfig)
 
 add_library(satdump_core SHARED ${SatDump_core_CPPS})
 target_include_directories(satdump_core PUBLIC .)
+if(USE_RUST_LIBCORRECT)
+    target_link_libraries(satdump_core PRIVATE "${LIBCORRECT_RUST_LIB}")
+endif()
 #target_precompile_headers(satdump_core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/nlohmann/json.hpp>")
 
 # We have to... For MSVC
