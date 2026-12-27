@@ -73,6 +73,10 @@ namespace meteor
                     offset[currentChannel] = (mcu_seq + rollover[currentChannel]) % 43;
                 }
 
+                // Can happen right after sequence count 0, there is no valid ID for this segment
+                if (sequence + rollover[currentChannel] < offset[currentChannel])
+                    return;
+
                 // Transmission loop is 43 packets long (14 segments per line * 3 channels + 1 telemetry packet)
                 // Based on that assumption, computing the ID here effectively makes a new sequence unique per
                 // channel that is continuous from the end of one line to the beginning of another

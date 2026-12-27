@@ -154,7 +154,8 @@ namespace meteor
 
                         if (pkt.header.apid == 70)
                         {
-                            if (pkt.payload.size() >= 16)
+                            // Timestamps are used to index the calibration data, so only keep those of complete packets
+                            if (pkt.payload.size() >= 62)
                             {
                                 // Telemetry Timestamp
                                 if (meteorm2x_mode)
@@ -165,10 +166,7 @@ namespace meteor
                                 // ID parsing
                                 uint8_t msumr_id = pkt.payload[8 + 12] >> 4;
                                 msumr_ids.push_back(msumr_id);
-                            }
 
-                            if (pkt.payload.size() >= 62)
-                            {
                                 parseMSUMRTelemetry(msu_mr_telemetry, msu_mr_telemetry_calib, msumr_ids.size() - 1, &pkt.payload[8], LRPT);
 
                                 // Convert calibration data
