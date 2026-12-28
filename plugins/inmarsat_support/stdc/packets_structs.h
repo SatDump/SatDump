@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include "nlohmann/json.hpp"
 #include "core/exception.h"
@@ -45,11 +47,15 @@ namespace inmarsat
                 bool is_long;   // 3 bytes
 
                 uint8_t type;
-                uint16_t length;
+                int length; // Up to 0xFFFF + 3, does not fit in 16 bits
 
                 PacketDescriptor() {}
-                PacketDescriptor(uint8_t *pkt)
+                PacketDescriptor(uint8_t *pkt, int len_max)
                 {
+                    int descriptor_size = pkt[0] >> 7 == 0 ? 1 : (pkt[0] >> 6 == 2 ? 2 : 3);
+                    if (descriptor_size > len_max)
+                        throw satdump_exception("PKT descriptor is cut off!");
+
                     if (pkt[0] >> 7 == 0) // Short
                     {
                         type = (pkt[0] >> 4) & 0b111;
@@ -110,10 +116,13 @@ namespace inmarsat
                 PacketBase() {}
                 PacketBase(uint8_t *pkt, int len_max)
                 {
-                    descriptor = PacketDescriptor(pkt);
+                    if (len_max < 1)
+                        throw satdump_exception("Invalid PKT length!");
 
-                    // Check length is valid
-                    if (descriptor.length > len_max)
+                    descriptor = PacketDescriptor(pkt, len_max);
+
+                    // Check length is valid. A packet has at least a byte of descriptor and the checksum
+                    if (descriptor.length < 3 || descriptor.length > len_max)
                         throw satdump_exception("Invalid PKT length!");
 
                     // Check CRC
@@ -123,6 +132,19 @@ namespace inmarsat
 
                     if (!crc_valid)
                         throw satdump_exception("Invalid CRC!");
+                }
+
+                // To be called before reading fixed fields. size is the last byte read, + 1
+                void require_length(int size)
+                {
+                    if (descriptor.length < size)
+                        throw satdump_exception("PKT too short for its type!");
+                }
+
+                // Limit a size that was read from the packet to what is left of it from offset
+                int limit_size(int offset, int size)
+                {
+                    return std::max(0, std::min(size, descriptor.length - offset));
                 }
 
                 // NLOHMANN_DEFINE_TYPE_INTRUSIVE(PacketBase, descriptor)
@@ -160,6 +182,8 @@ namespace inmarsat
                 PacketBulletinBoard() {}
                 PacketBulletinBoard(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(12);
+
                     // Parse frame desc.
                     network_version = pkt[1];
                     frame_number = pkt[2] << 8 | pkt[3];
@@ -221,6 +245,8 @@ namespace inmarsat
                 PacketSignallingChannel() {}
                 PacketSignallingChannel(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(11);
+
                     services_b = pkt[1];
                     uplink_freq_mhz = parse_uplink_freq_mhz(&pkt[2]);
 
@@ -262,6 +288,8 @@ namespace inmarsat
                 PacketAcknowledgement() {}
                 PacketAcknowledgement(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(10);
+
                     sat_id = pkt[2] >> 6 & 0x03;
                     les_id = pkt[2] & 0x3F;
                     logical_channel_number = pkt[3];
@@ -303,6 +331,8 @@ namespace inmarsat
                 PacketAcknowledgementRequest() {}
                 PacketAcknowledgementRequest(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(7);
+
                     sat_id = pkt[1] >> 6 & 0x03;
                     les_id = pkt[1] & 0x3F;
                     logical_channel_number = pkt[2];
@@ -349,6 +379,8 @@ namespace inmarsat
                 PacketAnnouncement() {}
                 PacketAnnouncement(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(9);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -359,6 +391,8 @@ namespace inmarsat
 
                     if (direction_b == 0)
                     {
+                        require_length(17);
+
                         logical_channel_number = pkt[9];
                         message_reference_number = pkt[10] << 16 | pkt[11] << 8 | pkt[12];
                         sub_address = pkt[13];
@@ -405,6 +439,8 @@ namespace inmarsat
                 PacketLESForcedClear() {}
                 PacketLESForcedClear(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(8);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -483,6 +519,8 @@ namespace inmarsat
                 PacketClear() {}
                 PacketClear(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(6);
+
                     mes_id = pkt[1] << 16 | pkt[2] << 8 | pkt[3];
                     sat_id = pkt[4] >> 6 & 0x03;
                     les_id = pkt[4] & 0x3F;
@@ -519,6 +557,8 @@ namespace inmarsat
                 PacketConfirmation() {}
                 PacketConfirmation(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(14);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -528,7 +568,7 @@ namespace inmarsat
                     status = pkt[10] >> 7;
                     attempts_number = pkt[10] & 0b1111111;
                     non_delivery_code = string_from_ia5(&pkt[11], 3);
-                    address_information = string_from_ia5(&pkt[14], descriptor_length - 5);
+                    address_information = string_from_ia5(&pkt[14], limit_size(14, descriptor_length - 5));
 
                     sat_name = get_sat_name(sat_id);
                     les_name = get_les_name(sat_id, les_id);
@@ -554,6 +594,8 @@ namespace inmarsat
                 PacketDistressAlertAcknowledgement() {}
                 PacketDistressAlertAcknowledgement(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(6);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -582,6 +624,8 @@ namespace inmarsat
                 PacketDistressTestRequest() {}
                 PacketDistressTestRequest(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(6);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -615,6 +659,8 @@ namespace inmarsat
                 PacketEGCCommon() {}
                 PacketEGCCommon(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(8);
+
                     service_code_b = pkt[2];
                     continuation = (pkt[3] & 0x80) >> 7;
                     priority_b = (pkt[3] & 0x60) >> 5;
@@ -728,6 +774,8 @@ namespace inmarsat
                 PacketLogicalChannelAssignement() {}
                 PacketLogicalChannelAssignement(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(7);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -736,6 +784,8 @@ namespace inmarsat
 
                     if (direction_b == 0)
                     {
+                        require_length(14);
+
                         number_of_packets = pkt[7];
                         last_count = pkt[8];
                         uplink_freq_mhz = parse_uplink_freq_mhz(&pkt[9]);
@@ -745,6 +795,8 @@ namespace inmarsat
                     }
                     else
                     {
+                        require_length(17);
+
                         logical_channel_number = pkt[7];
                         frame_length = pkt[8];
                         duration = pkt[9];
@@ -784,13 +836,15 @@ namespace inmarsat
                 PacketLoginAcknowledgment() {}
                 PacketLoginAcknowledgment(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(7);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     downlink_freq_mhz = parse_downlink_freq_mhz(&pkt[5]);
                     network_version = pkt[6];
-                    if (descriptor.length > 7)
+                    if (descriptor.length > 8)
                     {
                         les_total = pkt[8];
-                        stations = get_stations(&pkt[9], les_total);
+                        stations = get_stations(&pkt[9], limit_size(9, les_total * 6) / 6);
                     }
                 }
 
@@ -808,6 +862,8 @@ namespace inmarsat
                 PacketLogoutAcknowledgment() {}
                 PacketLogoutAcknowledgment(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(5);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                 }
 
@@ -832,6 +888,8 @@ namespace inmarsat
                 PacketMessageData() {}
                 PacketMessageData(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(7);
+
                     sat_id = pkt[2] >> 6 & 0x03;
                     les_id = pkt[2] & 0x3F;
                     logical_channel_number = pkt[3];
@@ -871,6 +929,8 @@ namespace inmarsat
                 PacketMessageStatus() {}
                 PacketMessageStatus(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(14);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -880,7 +940,7 @@ namespace inmarsat
                     status = pkt[10] >> 7;
                     attempts_number = pkt[10] & 0b1111111;
                     non_delivery_code = string_from_ia5(&pkt[11], 3);
-                    address_information = string_from_ia5(&pkt[14], descriptor_length - 5);
+                    address_information = string_from_ia5(&pkt[14], limit_size(14, descriptor_length - 5));
 
                     sat_name = get_sat_name(sat_id);
                     les_name = get_les_name(sat_id, les_id);
@@ -903,9 +963,11 @@ namespace inmarsat
                 PacketNetworkUpdate() {}
                 PacketNetworkUpdate(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(4);
+
                     network_version = pkt[2];
                     les_total = pkt[3];
-                    stations = get_stations(&pkt[4], les_total);
+                    stations = get_stations(&pkt[4], limit_size(4, les_total * 6) / 6);
                 }
 
                 NLOHMANN_DEFINE_TYPE_INTRUSIVE(PacketNetworkUpdate, descriptor,
@@ -932,6 +994,8 @@ namespace inmarsat
                 PacketRequestStatus() {}
                 PacketRequestStatus(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(7);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -1028,6 +1092,8 @@ namespace inmarsat
                 PacketTestResult() {}
                 PacketTestResult(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(9);
+
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;
                     les_id = pkt[5] & 0x3F;
@@ -1145,6 +1211,8 @@ namespace inmarsat
                 PacketNetworkMonitor() {}
                 PacketNetworkMonitor(uint8_t *pkt, int len_max) : PacketBase(pkt, len_max)
                 {
+                    require_length(13);
+
                     type = pkt[1] >> 4;
                     mes_id = pkt[2] << 16 | pkt[3] << 8 | pkt[4];
                     sat_id = pkt[5] >> 6 & 0x03;

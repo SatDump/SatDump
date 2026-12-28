@@ -7,6 +7,12 @@ namespace inmarsat
     {
         void STDPacketParser::parse_pkt_bd(uint8_t *pkt, int pkt_len, nlohmann::json &)
         {
+            wip_multi_frame_has_start = false;
+
+            // 2 bytes of descriptor, at least 2 bytes of the inner packet and the checksum
+            if (pkt_len < 6)
+                throw satdump_exception("Multiframe start PKT too short!");
+
             uint8_t mid = pkt[2] & 0xFF;
 
             int mpkt_len = 0;
@@ -15,10 +21,14 @@ namespace inmarsat
             else if (mid >> 6 == 0x02)
                 mpkt_len = pkt[3] + 2;
 
+            int part_len = pkt_len - 2 - 2;
+            if (part_len > mpkt_len)
+                throw satdump_exception("Multiframe start PKT larger than the packet it carries!");
+
             wip_multi_frame_pkt.clear();
             wip_multi_frame_pkt.resize(mpkt_len, 0);
 
-            wip_multi_frame_gotten_size = pkt_len - 2 - 2;
+            wip_multi_frame_gotten_size = part_len;
             memcpy(&wip_multi_frame_pkt[0], &pkt[2], wip_multi_frame_gotten_size);
 
             wip_multi_frame_has_start = true;
@@ -29,6 +39,11 @@ namespace inmarsat
             if (!wip_multi_frame_has_start)
                 return;
             int actual_length = pkt_len - 2 - 2;
+            if (actual_length < 0 || actual_length > (int)wip_multi_frame_pkt.size() - wip_multi_frame_gotten_size)
+            {
+                wip_multi_frame_has_start = false;
+                throw satdump_exception("Invalid multiframe end PKT length!");
+            }
             memcpy(&wip_multi_frame_pkt[wip_multi_frame_gotten_size], &pkt[2], actual_length);
             wip_multi_frame_gotten_size += actual_length;
         }
