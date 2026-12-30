@@ -27,7 +27,7 @@ namespace reedsolomon
                                         0xf3, 0x3f, 0x5f, 0x93, 0xa9, 0x65, 0x05, 0xc9, 0xd0, 0x1c, 0x7c, 0xb0, 0x59, 0x95, 0xf5, 0x39, 0x20, 0xec, 0x8c, 0x40, 0x54, 0x98, 0xf8, 0x34, 0x2d,
                                         0xe1, 0x81, 0x4d, 0xa4, 0x68, 0x08, 0xc4, 0xdd, 0x11, 0x71, 0xbd};
 
-    ReedSolomon::ReedSolomon(RS_TYPE type, int fill_bytes)
+    ReedSolomon::ReedSolomon(RS_TYPE type, int fill_bytes) : rs(nullptr), d_coded_bits(0), d_parity_bits(0)
     {
         if (type == RS223)
         {
@@ -47,76 +47,93 @@ namespace reedsolomon
 
     ReedSolomon::~ReedSolomon()
     {
-        correct_reed_solomon_destroy(rs);
+        if (rs != nullptr)
+            correct_reed_solomon_destroy(rs);
     }
 
     void ReedSolomon::decode_interlaved(uint8_t *data, bool ccsds, int i, int *errors)
     {
+        int eff_fill = (fill_bytes == -1) ? 0 : fill_bytes;
+        if (data == nullptr || i <= 0 || eff_fill < 0 || eff_fill >= d_coded_bits)
+        {
+            if (errors != nullptr && i > 0)
+            {
+                for (int b = 0; b < i; b++)
+                    errors[b] = -1;
+            }
+            return;
+        }
+
         for (int b = 0; b < i; b++)
         {
             deinterleave(data, buff, b, i);
-            errors[b] = decode(buff, ccsds);
+            int rc = decode(buff, ccsds);
+            if (errors != nullptr)
+                errors[b] = rc;
             interleave(buff, data, b, i);
         }
     }
 
     int ReedSolomon::decode(uint8_t *data, bool ccsds)
     {
-        if (fill_bytes != -1) // Depuncture
-        {
-            memmove(&data[fill_bytes], &data[0], 255 - fill_bytes); // Move RS to the end
-            memset(&data[0], 0, fill_bytes);                        // Set fill to 0
-        }
+        int eff_fill = (fill_bytes == -1) ? 0 : fill_bytes;
+        if (rs == nullptr || data == nullptr || eff_fill < 0 || eff_fill >= d_coded_bits)
+            return -1;
+
+        int block_len = 255 - eff_fill;
+        int msg_len = d_coded_bits - eff_fill;
+        uint8_t work[255];
+
+        if (eff_fill > 0)
+            std::memset(work, 0, static_cast<size_t>(eff_fill));
 
         if (ccsds)
         {
-            for (int i = 0; i < 255; i++)
-                data[i] = FromDualBasis[data[i]];
-        }
-
-        int err = correct_reed_solomon_decode(this->rs, data, 255, odata);
-
-        if (err == -1)
-        {
-            if (ccsds)
-            {
-                for (int i = 0; i < 255; i++)
-                    data[i] = ToDualBasis[data[i]];
-            }
-
-            if (fill_bytes != -1)                                       // Repuncture
-                memmove(&data[0], &data[fill_bytes], 255 - fill_bytes); // Move back parity
-
-            return -1;
+            for (int i = 0; i < block_len; i++)
+                work[eff_fill + i] = FromDualBasis[data[i]];
         }
         else
         {
-            err = 0;
-
-            // Calculate wrong bytes
-            for (int i = 0; i < d_coded_bits; i++)
-            {
-                if ((data[i] ^ odata[i]) != 0)
-                    err++;
-            }
+            std::memcpy(work + eff_fill, data, static_cast<size_t>(block_len));
         }
 
-        std::memcpy(data, odata, fill_bytes == -1 ? d_coded_bits : (d_coded_bits - fill_bytes));
+        int err = static_cast<int>(correct_reed_solomon_decode(this->rs, work, 255, odata));
+        if (err == -1)
+            return -1;
+
+        // CCSDS 131.0-B-5 shortened codewords: reject if any virtual-fill byte became non-zero
+        for (int i = 0; i < eff_fill; i++)
+        {
+            if (odata[i] != 0)
+                return -1;
+        }
+
+        err = 0;
+        for (int i = eff_fill; i < d_coded_bits; i++)
+        {
+            if ((work[i] ^ odata[i]) != 0)
+                err++;
+        }
 
         if (ccsds)
         {
-            for (int i = 0; i < 255; i++)
-                data[i] = ToDualBasis[data[i]];
+            for (int i = 0; i < msg_len; i++)
+                data[i] = ToDualBasis[odata[eff_fill + i]];
         }
-
-        if (fill_bytes != -1)                                       // Repuncture
-            memmove(&data[0], &data[fill_bytes], 255 - fill_bytes); // Move back parity
+        else
+        {
+            std::memcpy(data, odata + eff_fill, static_cast<size_t>(msg_len));
+        }
 
         return err;
     }
 
     void ReedSolomon::encode_interlaved(uint8_t *data, bool ccsds, int i)
     {
+        int eff_fill = (fill_bytes == -1) ? 0 : fill_bytes;
+        if (data == nullptr || i <= 0 || eff_fill < 0 || eff_fill >= d_coded_bits)
+            return;
+
         for (int b = 0; b < i; b++)
         {
             deinterleave(data, buff, b, i);
@@ -127,30 +144,54 @@ namespace reedsolomon
 
     void ReedSolomon::encode(uint8_t *data, bool ccsds)
     {
+        int eff_fill = (fill_bytes == -1) ? 0 : fill_bytes;
+        if (rs == nullptr || data == nullptr || eff_fill < 0 || eff_fill >= d_coded_bits)
+            return;
+
+        int msg_len = d_coded_bits - eff_fill;
+        uint8_t work[255];
+
+        if (eff_fill > 0)
+            std::memset(work, 0, static_cast<size_t>(eff_fill));
+
         if (ccsds)
         {
-            for (int ii = 0; ii < 255; ii++)
-                data[ii] = FromDualBasis[data[ii]];
+            for (int ii = 0; ii < msg_len; ii++)
+                work[eff_fill + ii] = FromDualBasis[data[ii]];
+        }
+        else
+        {
+            std::memcpy(work + eff_fill, data, static_cast<size_t>(msg_len));
         }
 
-        correct_reed_solomon_encode(rs, data, d_coded_bits, data);
+        correct_reed_solomon_encode(rs, work, static_cast<size_t>(d_coded_bits), work);
 
         if (ccsds)
         {
-            for (int ii = 0; ii < 255; ii++)
-                data[ii] = ToDualBasis[data[ii]];
+            for (int ii = 0; ii < d_parity_bits; ii++)
+                data[msg_len + ii] = ToDualBasis[work[d_coded_bits + ii]];
+        }
+        else
+        {
+            std::memcpy(data + msg_len, work + d_coded_bits, static_cast<size_t>(d_parity_bits));
         }
     }
 
-    void ReedSolomon::deinterleave(uint8_t *data, uint8_t *output, uint8_t pos, uint8_t i)
+    void ReedSolomon::deinterleave(uint8_t *data, uint8_t *output, int pos, int i)
     {
-        for (int ii = 0; ii < 255 - fill_bytes; ii++)
-            output[ii] = data[ii * i + pos];
+        int eff_fill = (fill_bytes == -1) ? 0 : fill_bytes;
+        if (data == nullptr || output == nullptr || eff_fill < 0 || eff_fill >= d_coded_bits || i <= 0 || pos < 0 || pos >= i)
+            return;
+        for (int ii = 0; ii < 255 - eff_fill; ii++)
+            output[ii] = data[static_cast<size_t>(ii) * static_cast<size_t>(i) + static_cast<size_t>(pos)];
     }
 
-    void ReedSolomon::interleave(uint8_t *data, uint8_t *output, uint8_t pos, uint8_t i)
+    void ReedSolomon::interleave(uint8_t *data, uint8_t *output, int pos, int i)
     {
-        for (int ii = 0; ii < 255 - fill_bytes; ii++)
-            output[ii * i + pos] = data[ii];
+        int eff_fill = (fill_bytes == -1) ? 0 : fill_bytes;
+        if (data == nullptr || output == nullptr || eff_fill < 0 || eff_fill >= d_coded_bits || i <= 0 || pos < 0 || pos >= i)
+            return;
+        for (int ii = 0; ii < 255 - eff_fill; ii++)
+            output[static_cast<size_t>(ii) * static_cast<size_t>(i) + static_cast<size_t>(pos)] = data[ii];
     }
 };
