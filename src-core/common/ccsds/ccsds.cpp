@@ -33,7 +33,12 @@ namespace ccsds
 
     void CCSDSPacket::encodeHDR()
     {
-        header.packet_length = payload.size() - 1;
+        if (payload.empty())
+            header.packet_length = 0;
+        else if (payload.size() > 65536U)
+            header.packet_length = 65535U;
+        else
+            header.packet_length = static_cast<uint16_t>(payload.size() - 1U);
         header.encodeHDR();
     }
 
@@ -86,22 +91,27 @@ namespace ccsds
 
     bool crcCheckCCITT(CCSDSPacket &pkt)
     {
-        uint16_t crc2 = pkt.payload[pkt.payload.size() - 2] << 8 | pkt.payload[pkt.payload.size() - 1];
-        uint16_t crc = 0xFFFF;
+        if (pkt.payload.size() < 2)
+            return false;
 
-        const int CCITT_CRC_GEN = 0x1021;
-        for (int j = 0; j < (int)pkt.payload.size() + 6 - 2; j++)
+        uint16_t crc2 = static_cast<uint16_t>((static_cast<uint16_t>(pkt.payload[pkt.payload.size() - 2]) << 8) |
+                                              static_cast<uint16_t>(pkt.payload[pkt.payload.size() - 1]));
+        uint16_t crc = 0xFFFFU;
+
+        const uint16_t CCITT_CRC_GEN = 0x1021U;
+        const size_t data_len = pkt.payload.size() + 6U - 2U;
+        for (size_t j = 0; j < data_len; j++)
         {
-            uint8_t val = j < 6 ? pkt.header.raw[j] : pkt.payload[j - 6];
+            uint8_t val = j < 6U ? pkt.header.raw[j] : pkt.payload[j - 6U];
 
-            unsigned short dataByte = static_cast<unsigned short>(val) << 8;
+            uint16_t dataByte = static_cast<uint16_t>(static_cast<uint16_t>(val) << 8);
             for (int i = 8; i > 0; i--)
             {
-                if ((dataByte ^ crc) & 0x8000)
-                    crc = (crc << 1) ^ CCITT_CRC_GEN;
+                if ((dataByte ^ crc) & 0x8000U)
+                    crc = static_cast<uint16_t>((crc << 1) ^ CCITT_CRC_GEN);
                 else
-                    crc <<= 1;
-                dataByte <<= 1;
+                    crc = static_cast<uint16_t>(crc << 1);
+                dataByte = static_cast<uint16_t>(dataByte << 1);
             }
         }
 
@@ -110,40 +120,50 @@ namespace ccsds
 
     bool crcCheckHLDC32(CCSDSPacket &pkt)
     {
-        uint32_t crc2 = pkt.payload[pkt.payload.size() - 4] << 24 | pkt.payload[pkt.payload.size() - 3] << 16 | pkt.payload[pkt.payload.size() - 2] << 8 | pkt.payload[pkt.payload.size() - 1];
-        uint32_t crc = 0xFFFFFFFF;
+        if (pkt.payload.size() < 4)
+            return false;
 
-        const int HDLC_CRC_GEN = 0xEDB88320;
-        for (int j = 0; j < (int)pkt.payload.size() + 6 - 4; j++)
+        uint32_t crc2 = (static_cast<uint32_t>(pkt.payload[pkt.payload.size() - 4]) << 24) |
+                        (static_cast<uint32_t>(pkt.payload[pkt.payload.size() - 3]) << 16) |
+                        (static_cast<uint32_t>(pkt.payload[pkt.payload.size() - 2]) << 8) |
+                        static_cast<uint32_t>(pkt.payload[pkt.payload.size() - 1]);
+        uint32_t crc = 0xFFFFFFFFU;
+
+        const uint32_t HDLC_CRC_GEN = 0xEDB88320U;
+        const size_t data_len = pkt.payload.size() + 6U - 4U;
+        for (size_t j = 0; j < data_len; j++)
         {
-            uint8_t val = j < 6 ? pkt.header.raw[j] : pkt.payload[j - 6];
-
-            unsigned short dataByte = static_cast<unsigned short>(val) << 8;
-            for (int i = 8; i > 0; i--)
+            uint8_t val = j < 6U ? pkt.header.raw[j] : pkt.payload[j - 6U];
+            crc ^= static_cast<uint32_t>(val);
+            for (int i = 0; i < 8; i++)
             {
-                if ((dataByte ^ crc) & 0x80000000)
-                    crc = (crc << 1) ^ HDLC_CRC_GEN;
+                if (crc & 1U)
+                    crc = (crc >> 1) ^ HDLC_CRC_GEN;
                 else
-                    crc <<= 1;
-                dataByte <<= 1;
+                    crc >>= 1;
             }
         }
 
-        return crc ^ 0xFFFFFFFF == crc2;
+        return (crc ^ 0xFFFFFFFFU) == crc2;
     }
 
     bool crcCheckVerticalParity(CCSDSPacket &pkt)
     {
-        uint16_t crc2 = pkt.payload[pkt.payload.size() - 2] << 8 | pkt.payload[pkt.payload.size() - 1];
+        if (pkt.payload.size() < 2)
+            return false;
+
+        uint16_t crc2 = static_cast<uint16_t>((static_cast<uint16_t>(pkt.payload[pkt.payload.size() - 2]) << 8) |
+                                              static_cast<uint16_t>(pkt.payload[pkt.payload.size() - 1]));
 
         uint16_t checksum = 0;
-        for (int j = 0; j < (int)(pkt.payload.size() + 6 - 2) / 2; j++)
+        const size_t data_len = pkt.payload.size() + 6U - 2U;
+        for (size_t j = 0; j < data_len; j += 2U)
         {
-            int j1 = j * 2 + 0;
-            int j2 = j * 2 + 1;
-            uint8_t val1 = j1 < 6 ? pkt.header.raw[j1] : pkt.payload[j1 - 6];
-            uint8_t val2 = j2 < 6 ? pkt.header.raw[j2] : pkt.payload[j2 - 6];
-            checksum ^= val1 << 8 | val2;
+            uint8_t val1 = j < 6U ? pkt.header.raw[j] : pkt.payload[j - 6U];
+            uint8_t val2 = 0;
+            if (j + 1U < data_len)
+                val2 = (j + 1U < 6U) ? pkt.header.raw[j + 1U] : pkt.payload[j + 1U - 6U];
+            checksum ^= static_cast<uint16_t>((static_cast<uint16_t>(val1) << 8) | static_cast<uint16_t>(val2));
         }
 
         return crc2 == checksum;
