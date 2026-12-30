@@ -40,8 +40,9 @@ namespace deframing
         uint32_t shifter = 0;       // Shifter used to find the ASM
         bool bit_inversion = false; // Do we need to correct for bit inversion
 
-        int bit_of_frame = 0;  // Bit of frame we're at
-        uint8_t *frame_buffer; // Current WIP frame buffer
+        int bit_of_frame = 0;      // Bit of frame we're at
+        uint8_t *frame_buffer;     // Current WIP frame buffer
+        int frame_buffer_size = 0; // Allocated byte capacity of frame_buffer
 
         int d_invalid_asm = 0, d_good_asm = 0; // Lock monitoring
 
