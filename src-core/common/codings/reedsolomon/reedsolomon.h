@@ -35,7 +35,7 @@ namespace reedsolomon
         void encode_interlaved(uint8_t *data, bool ccsds, int i);
         void encode(uint8_t *data, bool ccsds);
 
-        void deinterleave(uint8_t *data, uint8_t *output, uint8_t pos, uint8_t i);
-        void interleave(uint8_t *data, uint8_t *output, uint8_t pos, uint8_t i);
+        void deinterleave(uint8_t *data, uint8_t *output, int pos, int i);
+        void interleave(uint8_t *data, uint8_t *output, int pos, int i);
     };
 };
