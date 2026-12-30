@@ -9,8 +9,12 @@ namespace ccsds
         // Parse MPDU from CADU
         MPDU parseMPDU(uint8_t *cadu, bool hasVCDUInsertZone, int insertZoneSize)
         {
-            uint16_t first_header_pointer = (cadu[hasVCDUInsertZone ? (10 + insertZoneSize) : 10] & 0b111) << 8 | cadu[hasVCDUInsertZone ? (11 + insertZoneSize) : 11];
-            return {first_header_pointer, &cadu[hasVCDUInsertZone ? (12 + insertZoneSize) : 12]};
+            if (cadu == nullptr)
+                return {2047, nullptr};
+
+            int iz = (hasVCDUInsertZone && insertZoneSize > 0) ? insertZoneSize : 0;
+            uint16_t first_header_pointer = static_cast<uint16_t>(((cadu[10 + iz] & 0b111) << 8) | cadu[11 + iz]);
+            return {first_header_pointer, &cadu[12 + iz]};
         }
 
     } // namespace libccsds
