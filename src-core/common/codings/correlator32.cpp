@@ -43,7 +43,7 @@ uint32_t swapIQ(uint32_t in)
 
 Correlator32::Correlator32(constellation_t mod, uint32_t syncword) : d_modulation(mod)
 {
-    hard_buf = new uint8_t[8192 * 20];
+    hard_buf = new uint8_t[8192 * 20]();
 
     if (d_modulation == BPSK)
     {
@@ -70,31 +70,21 @@ Correlator32::~Correlator32()
 
 int Correlator32::correlate(int8_t *soft_input, phase_t &phase, bool &swap, int &cor, int length)
 {
-    int correlation = 0, offset = 0, pos = 0;
-
-    // Pack into hard symbols
-    int bits = 0, bytes = 0;
-    uint8_t shifter = 0;
-    for (int i = 0; i < length; i++)
+    if (soft_input == nullptr || length < 32)
     {
-        shifter = shifter << 1 | (soft_input[i] >= 0);
-        bits++;
-
-        if (bits == 8)
-        {
-            hard_buf[bytes] = shifter;
-            bits = 0;
-            bytes++;
-        }
+        cor = 0;
+        phase = PHASE_0;
+        swap = false;
+        return 0;
     }
 
-    uint32_t current = ((uint32_t)hard_buf[0] << 24) | ((uint32_t)hard_buf[1] << 16) |
-                       ((uint32_t)hard_buf[2] << 8) | ((uint32_t)hard_buf[3] << 0);
+    int correlation = 0, offset = 0;
+    uint32_t current = 0;
+    for (int i = 0; i < 32; i++)
+        current = (current << 1) | static_cast<uint32_t>(soft_input[i] >= 0);
 
     if (d_modulation == BPSK)
     {
-        pos += 4;
-
         // Check pos 0
         for (int p = 0; p < 2; p++)
         {
@@ -103,38 +93,32 @@ int Correlator32::correlate(int8_t *soft_input, phase_t &phase, bool &swap, int 
             {
                 cor = corr;
                 phase = p ? PHASE_180 : PHASE_0;
-                swap = 0;
+                swap = false;
                 return 0;
             }
         }
 
-        // Check the rest
-        for (int i = 0; i < (length / 8) - 8; i++)
+        // Check all valid 32-bit windows [0 .. length - 32]
+        for (int off = 0; off <= length - 32; off++)
         {
-            for (int ii = 0; ii < 8; ii += 1)
+            for (int p = 0; p < 2; p++)
             {
-                for (int p = 0; p < 2; p++)
+                int corr = corr_64(syncwords[p], current);
+                if (corr > correlation)
                 {
-                    int corr = corr_64(syncwords[p], current);
-                    if (corr > correlation)
-                    {
-                        correlation = corr;
-                        offset = i * 8 + ii;
-                        phase = p ? PHASE_180 : PHASE_0;
-                        swap = 0;
-                    }
+                    correlation = corr;
+                    offset = off;
+                    phase = p ? PHASE_180 : PHASE_0;
+                    swap = false;
                 }
-
-                current = (current << 1) | ((hard_buf[pos] >> (7 - ii)) & 0b1);
             }
 
-            pos++;
+            if (off + 32 < length)
+                current = (current << 1) | static_cast<uint32_t>(soft_input[off + 32] >= 0);
         }
     }
     else if (d_modulation == QPSK)
     {
-        pos += 4;
-
         // Check pos 0
         for (int p = 0; p < 8; p++)
         {
@@ -148,27 +132,27 @@ int Correlator32::correlate(int8_t *soft_input, phase_t &phase, bool &swap, int 
             }
         }
 
-        // Check the rest
-        for (int i = 0; i < length - 8; i++)
+        // Check all valid QPSK symbol-aligned 32-bit windows [0 .. length - 32]
+        for (int off = 0; off <= length - 32; off += 2)
         {
-            for (int ii = 0; ii < 8; ii += 2)
+            for (int p = 0; p < 8; p++)
             {
-                for (int p = 0; p < 8; p++)
+                int corr = corr_64(syncwords[p], current);
+                if (corr > correlation)
                 {
-                    int corr = corr_64(syncwords[p], current);
-                    if (corr > correlation)
-                    {
-                        correlation = corr;
-                        offset = i * 8 + ii;
-                        phase = (phase_t)(p % 4);
-                        swap = (p / 4) == 0;
-                    }
+                    correlation = corr;
+                    offset = off;
+                    phase = (phase_t)(p % 4);
+                    swap = (p / 4) == 0;
                 }
-
-                current = (current << 2) | ((hard_buf[pos] >> (6 - ii)) & 0b11);
             }
 
-            pos++;
+            if (off + 33 < length)
+            {
+                current = (current << 2) |
+                          (static_cast<uint32_t>(soft_input[off + 32] >= 0) << 1) |
+                          static_cast<uint32_t>(soft_input[off + 33] >= 0);
+            }
         }
     }
 

@@ -20,6 +20,7 @@ namespace codings
             uint64_t d_final_xor;
             bool d_input_reflected;
             bool d_result_reflected;
+            uint64_t d_poly;
 
         public:
             GenericCRC(unsigned num_bits,
