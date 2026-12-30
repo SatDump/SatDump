@@ -26,6 +26,7 @@ namespace ccsds
         // Fill header and packet lengths
         void Demuxer::readPacket(uint8_t *h)
         {
+            currentCCSDSPacket.payload.clear();
             workingOnPacket = true;
             currentCCSDSPacket.header = parseCCSDSHeader(h);
             currentPacketPayloadLength = currentCCSDSPacket.header.packet_length + 1 + (SECONDARY_HEADER_EXTENDS_PKT ? (currentCCSDSPacket.header.secondary_header_flag ? 8 : 0) : 0);
@@ -47,6 +48,8 @@ namespace ccsds
         // Push data into the packet
         void Demuxer::pushPayload(uint8_t *data, int length)
         {
+            if (length <= 0)
+                return;
             for (int i = 0; i < length; i++)
                 currentCCSDSPacket.payload.push_back(data[i]);
 
@@ -67,16 +70,19 @@ namespace ccsds
         {
             ccsdsBuffer.clear(); // Clear buffer from previous run
 
+            if (cadu == nullptr || MPDU_DATA_SIZE <= 0)
+                return ccsdsBuffer;
+
             MPDU mpdu = parseMPDU(cadu, HAS_INSERT_ZONE, INSERT_ZONE_SIZE, MPDU_INSERT_ZONE); // Parse M-PDU Header
 
-            // Sanity check, if the first header point points outside the data payload
-            if (mpdu.first_header_pointer < 2047 && mpdu.first_header_pointer >= MPDU_DATA_SIZE)
+            // This is idle
+            if (mpdu.first_header_pointer == 2046)
             {
                 return ccsdsBuffer;
             }
 
-            // This is idle
-            if (mpdu.first_header_pointer == 2046)
+            // Sanity check, if the first header pointer points outside the data payload
+            if (mpdu.first_header_pointer < 2047 && mpdu.first_header_pointer >= MPDU_DATA_SIZE)
             {
                 return ccsdsBuffer;
             }
@@ -85,36 +91,64 @@ namespace ccsds
             // we may need to read with an offset
             int offset = 0;
 
-            // We're parsing a header!
+            // We're parsing a header split across frames
             if (inHeader)
             {
-                inHeader = false;
-
-                // Copy the remaining data into our header
-                std::memcpy(&headerBuffer[inHeaderBuffer], &mpdu.data[0], 6 - inHeaderBuffer);
-                offset = 6 - inHeaderBuffer;
-                inHeaderBuffer += 6 - inHeaderBuffer;
-
-                // Parse it
-                readPacket(headerBuffer);
+                int needed = HEADER_LENGTH - inHeaderBuffer;
+                int avail = (mpdu.first_header_pointer < 2047) ? static_cast<int>(mpdu.first_header_pointer) : MPDU_DATA_SIZE;
+                if (needed < 0)
+                {
+                    inHeader = false;
+                    inHeaderBuffer = 0;
+                    abortPacket();
+                }
+                else if (mpdu.first_header_pointer < 2047 && avail < needed)
+                {
+                    // Truncated split header superseded by new packet header at FHP
+                    inHeader = false;
+                    inHeaderBuffer = 0;
+                    abortPacket();
+                }
+                else if (avail < needed)
+                {
+                    // Frame is smaller than remaining header bytes; accumulate safely
+                    std::memcpy(&headerBuffer[inHeaderBuffer], &mpdu.data[0], static_cast<size_t>(avail));
+                    inHeaderBuffer += avail;
+                    return ccsdsBuffer;
+                }
+                else
+                {
+                    inHeader = false;
+                    if (needed > 0)
+                        std::memcpy(&headerBuffer[inHeaderBuffer], &mpdu.data[0], static_cast<size_t>(needed));
+                    offset = needed;
+                    inHeaderBuffer = HEADER_LENGTH;
+                    readPacket(headerBuffer);
+                }
             }
 
             // Are we working on a packet right now? Still got stuff to write? Then do it!
             if (remainingPacketLength > 0 && workingOnPacket)
             {
-                // If there's a header, it takes priority
                 if (mpdu.first_header_pointer < 2047)
                 {
-                    // Finish filling up that packet
-                    int toWrite = (remainingPacketLength + offset) > mpdu.first_header_pointer + 1 ? (mpdu.first_header_pointer + 1) - offset : remainingPacketLength;
-                    pushPayload(&mpdu.data[offset], toWrite);
-                    remainingPacketLength = 0;
+                    int avail = static_cast<int>(mpdu.first_header_pointer) - offset;
+                    if (avail < remainingPacketLength)
+                    {
+                        // Incomplete packet truncated before FHP: abort instead of stealing byte at FHP
+                        abortPacket();
+                    }
+                    else
+                    {
+                        pushPayload(&mpdu.data[offset], remainingPacketLength);
+                    }
                 }
                 else
                 {
-                    // Write what we have
-                    int toWrite = (remainingPacketLength + offset) > MPDU_DATA_SIZE - offset ? MPDU_DATA_SIZE - offset : remainingPacketLength;
-                    pushPayload(&mpdu.data[offset], toWrite);
+                    int avail = MPDU_DATA_SIZE - offset;
+                    int toWrite = remainingPacketLength > avail ? avail : remainingPacketLength;
+                    if (toWrite > 0)
+                        pushPayload(&mpdu.data[offset], toWrite);
                 }
             }
 
@@ -124,83 +158,33 @@ namespace ccsds
                 pushPacket();
             }
 
-            // Is there a new header here?
+            // Parse any new Space Packets starting at first_header_pointer
             if (mpdu.first_header_pointer < 2047)
             {
-                // The full header fits
-                if (mpdu.first_header_pointer + HEADER_LENGTH < MPDU_DATA_SIZE)
+                int nextHeaderPointer = static_cast<int>(mpdu.first_header_pointer);
+                while (nextHeaderPointer < MPDU_DATA_SIZE)
                 {
-                    // Parse it
-                    readPacket(&mpdu.data[mpdu.first_header_pointer]);
-
-                    // Compute possible secondary headers in that packet
-                    bool hasSecondHeader = MPDU_DATA_SIZE > mpdu.first_header_pointer + totalPacketLength;
-
-                    // A second header can fit, so search for it!
-                    if (hasSecondHeader)
+                    if (nextHeaderPointer + HEADER_LENGTH <= MPDU_DATA_SIZE)
                     {
-                        // Write first packet
-                        if (mpdu.first_header_pointer + totalPacketLength < MPDU_DATA_SIZE)
-                        {
-                            pushPayload(&mpdu.data[mpdu.first_header_pointer + 6], currentPacketPayloadLength);
+                        readPacket(&mpdu.data[nextHeaderPointer]);
+
+                        int avail = MPDU_DATA_SIZE - (nextHeaderPointer + HEADER_LENGTH);
+                        int toWrite = remainingPacketLength > avail ? avail : remainingPacketLength;
+                        if (toWrite > 0)
+                            pushPayload(&mpdu.data[nextHeaderPointer + HEADER_LENGTH], toWrite);
+
+                        if (remainingPacketLength == 0 && workingOnPacket)
                             pushPacket();
-                        }
-                        else
-                        {
-                            abortPacket();
-                        }
 
-                        // Compute next possible header
-                        int nextHeaderPointer = mpdu.first_header_pointer + totalPacketLength;
-
-                        while (nextHeaderPointer < MPDU_DATA_SIZE)
-                        {
-                            // The header fits!
-                            if (nextHeaderPointer + HEADER_LENGTH < MPDU_DATA_SIZE)
-                            {
-                                readPacket(&mpdu.data[nextHeaderPointer]);
-
-                                int toWrite = remainingPacketLength > (MPDU_DATA_SIZE - (nextHeaderPointer + 6)) ? (MPDU_DATA_SIZE - (nextHeaderPointer + 6)) : remainingPacketLength;
-                                pushPayload(&mpdu.data[nextHeaderPointer + 6], toWrite);
-                            }
-                            // Only part of the header fits. At least 1 byte has to be there or it'll be in the next frame
-                            else if (nextHeaderPointer < MPDU_DATA_SIZE)
-                            {
-                                inHeader = true;
-                                inHeaderBuffer = 0;
-                                std::memcpy(headerBuffer, &mpdu.data[nextHeaderPointer], MPDU_DATA_SIZE - nextHeaderPointer);
-                                inHeaderBuffer += MPDU_DATA_SIZE - nextHeaderPointer;
-                                break;
-                            }
-
-                            // That packet is done? Write it
-                            if (remainingPacketLength == 0 && workingOnPacket)
-                            {
-                                pushPacket();
-                            }
-
-                            // Update to next pointer
-                            nextHeaderPointer = nextHeaderPointer + totalPacketLength;
-                        }
+                        nextHeaderPointer += totalPacketLength;
                     }
                     else
                     {
-                        // Sanity check
-                        if (workingOnPacket)
-                        {
-                            // Fill that packet
-                            int toWrite = remainingPacketLength > (MPDU_DATA_SIZE - (mpdu.first_header_pointer + 6)) ? (MPDU_DATA_SIZE - (mpdu.first_header_pointer + 6)) : remainingPacketLength;
-                            pushPayload(&mpdu.data[mpdu.first_header_pointer + 6], toWrite);
-                        }
+                        inHeader = true;
+                        inHeaderBuffer = MPDU_DATA_SIZE - nextHeaderPointer;
+                        std::memcpy(headerBuffer, &mpdu.data[nextHeaderPointer], static_cast<size_t>(inHeaderBuffer));
+                        break;
                     }
-                }
-                else if (mpdu.first_header_pointer < MPDU_DATA_SIZE)
-                {
-                    // The header doesn't fit, so fill what we have
-                    inHeader = true;
-                    inHeaderBuffer = 0;
-                    std::memcpy(headerBuffer, &mpdu.data[mpdu.first_header_pointer], MPDU_DATA_SIZE - mpdu.first_header_pointer);
-                    inHeaderBuffer += MPDU_DATA_SIZE - mpdu.first_header_pointer;
                 }
             }
 
